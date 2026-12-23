@@ -1,12 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Run from the repository root after preparing the front end.
+# Run from the repository root after preparing the front end (`npm run build`).
 sdk=${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK root}
-tools="$sdk/build-tools/36.0.0"
-platform="$sdk/platforms/android-36/android.jar"
+
+# Prefer build-tools 36.0.0 when installed, otherwise pick latest available.
+if [[ -d "$sdk/build-tools/36.0.0" ]]; then
+  tools="$sdk/build-tools/36.0.0"
+else
+  latest_bt=$(ls -1 "$sdk/build-tools" | sort -V | tail -n 1)
+  tools="$sdk/build-tools/$latest_bt"
+fi
+
+if [[ -f "$sdk/platforms/android-36/android.jar" ]]; then
+  platform="$sdk/platforms/android-36/android.jar"
+else
+  latest_pf=$(ls -1 "$sdk/platforms" | sort -V | tail -n 1)
+  platform="$sdk/platforms/$latest_pf/android.jar"
+fi
+
+echo "Using build-tools: $tools"
+echo "Using platform: $platform"
+
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp"/{assets/www,classes,res/drawable}
+
 # Copy only the web client. Server code and credentials stay outside the APK.
 cp -R dist/. "$tmp/assets/www/"
 test -s "$tmp/assets/www/index.html"
@@ -14,38 +32,51 @@ if find "$tmp/assets" \( -type l -o -name '.env*' -o -name '*.pem' -o -name '*.k
   echo 'Unsafe file in client bundle' >&2
   exit 1
 fi
-code=${GITHUB_RUN_NUMBER:-1}
+
+code=${GITHUB_RUN_NUMBER:-2}
 cat >"$tmp/AndroidManifest.xml" <<XML
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.jkoranga.pdfforge" android:versionCode="$code" android:versionName="1.$code">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.jkoranga.pdfforge" android:versionCode="$code" android:versionName="2.$code">
   <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/>
   <uses-permission android:name="android.permission.INTERNET"/>
-  <application android:label="PDF Forge" android:icon="@drawable/icon" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-    <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+  <uses-permission android:name="android.permission.VIBRATE"/>
+  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+  <uses-feature android:name="android.hardware.camera" android:required="false"/>
+  <application android:label="PDFForge" android:icon="@drawable/icon" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">
+    <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
+    <provider
+      android:name=".ShareProvider"
+      android:authorities="com.jkoranga.pdfforge.files"
+      android:exported="false"
+      android:grantUriPermissions="true"/>
   </application>
 </manifest>
 XML
+
 cp .github/android/icon.xml "$tmp/res/drawable/"
 "$tools/aapt2" compile --dir "$tmp/res" -o "$tmp/res.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$tmp/AndroidManifest.xml" -A "$tmp/assets" -o "$tmp/client.apk" "$tmp/res.zip"
-javac --release 8 -classpath "$platform" -d "$tmp/classes" .github/android/MainActivity.java
+javac --release 8 -classpath "$platform" -d "$tmp/classes" .github/android/MainActivity.java .github/android/ShareProvider.java
 "$tools/d8" --lib "$platform" --min-api 24 --output "$tmp" "$tmp/classes"/com/jkoranga/pdfforge/*.class
 (cd "$tmp" && zip -q client.apk classes.dex)
 "$tools/zipalign" -f 4 "$tmp/client.apk" "$tmp/aligned.apk"
+
 if [[ -n "${APK_KEYSTORE_BASE64:-}" ]]; then
   printf '%s' "$APK_KEYSTORE_BASE64" | base64 -d > "$tmp/app.p12"
   : "${APK_KEYSTORE_PASSWORD:?Missing APK_KEYSTORE_PASSWORD}"
 else
   export APK_KEYSTORE_PASSWORD=$(openssl rand -hex 20)
-  keytool -genkeypair -noprompt -keystore "$tmp/app.p12" -storetype PKCS12 -storepass:env APK_KEYSTORE_PASSWORD -alias android -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=PDF Forge Test'
+  keytool -genkeypair -noprompt -keystore "$tmp/app.p12" -storetype PKCS12 -storepass:env APK_KEYSTORE_PASSWORD -alias android -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=PDFForge Android'
 fi
+
 apk="pdf-forge.apk"
 "$tools/apksigner" sign --ks "$tmp/app.p12" --ks-pass env:APK_KEYSTORE_PASSWORD --out "$apk" "$tmp/aligned.apk"
 "$tools/apksigner" verify "$apk"
 unzip -tq "$apk"
 "$tools/aapt" dump badging "$apk" > "$tmp/info"
 grep -F "package: name='com.jkoranga.pdfforge'" "$tmp/info"
+ls -lh "$apk"
