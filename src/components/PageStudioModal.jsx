@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -225,38 +226,75 @@ export function PageStudioModal({
   const startCornerDrag = (e, cornerIdx) => {
     e.stopPropagation();
     e.preventDefault();
-    dragCornerRef.current = cornerIdx;
+    dragCornerRef.current = { kind: 'corner', idx: cornerIdx };
     if (displayCanvasRef.current) {
       loupeUrlRef.current = displayCanvasRef.current.toDataURL('image/jpeg', 0.7);
     }
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    updateCornerFromEvent(e, cornerIdx);
+    updateDragFromEvent(e);
   };
 
-  const updateCornerFromEvent = (e, cornerIdx) => {
+  const startEdgeDrag = (e, edgeIdx) => {
+    e.stopPropagation();
+    e.preventDefault();
     const stage = stageRef.current;
     if (!stage) return;
     const rect = stage.getBoundingClientRect();
-    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    const nextCorners = (edit.corners || DEFAULT_CORNERS).map((c, i) =>
-      i === cornerIdx ? { x: nx, y: ny } : c
-    );
-    updateCurrentEdit({ corners: nextCorners, usePerspective: true });
-    setLoupe({
-      cx: e.clientX,
-      cy: e.clientY,
-      normX: nx,
-      normY: ny,
-      label: cornerNames[cornerIdx],
-      bgUrl: loupeUrlRef.current,
-    });
+    dragCornerRef.current = {
+      kind: 'edge',
+      idx: edgeIdx,
+      startX: (e.clientX - rect.left) / rect.width,
+      startY: (e.clientY - rect.top) / rect.height,
+      origCorners: (edit.corners || DEFAULT_CORNERS).map((c) => ({ ...c })),
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  const updateDragFromEvent = (e) => {
+    const drag = dragCornerRef.current;
+    const stage = stageRef.current;
+    if (!drag || !stage) return;
+    const rect = stage.getBoundingClientRect();
+    const nx = clamp01((e.clientX - rect.left) / rect.width);
+    const ny = clamp01((e.clientY - rect.top) / rect.height);
+
+    if (drag.kind === 'corner') {
+      const nextCorners = (edit.corners || DEFAULT_CORNERS).map((c, i) =>
+        i === drag.idx ? { x: nx, y: ny } : c
+      );
+      updateCurrentEdit({ corners: nextCorners, usePerspective: true });
+      setLoupe({
+        cx: e.clientX,
+        cy: e.clientY,
+        normX: nx,
+        normY: ny,
+        label: cornerNames[drag.idx],
+        bgUrl: loupeUrlRef.current,
+      });
+    } else if (drag.kind === 'edge') {
+      const dx = nx - drag.startX;
+      const dy = ny - drag.startY;
+      // edgeIdx: 0=top (0,1), 1=right (1,2), 2=bottom (2,3), 3=left (3,0)
+      const pairs = [[0, 1], [1, 2], [2, 3], [3, 0]];
+      const [a, b] = pairs[drag.idx];
+      const nextCorners = drag.origCorners.map((c) => ({ ...c }));
+      if (drag.idx === 0 || drag.idx === 2) {
+        nextCorners[a].y = clamp01(drag.origCorners[a].y + dy);
+        nextCorners[b].y = clamp01(drag.origCorners[b].y + dy);
+      } else {
+        nextCorners[a].x = clamp01(drag.origCorners[a].x + dx);
+        nextCorners[b].x = clamp01(drag.origCorners[b].x + dx);
+      }
+      updateCurrentEdit({ corners: nextCorners, usePerspective: true });
+    }
   };
 
   const moveCornerDrag = (e) => {
-    if (dragCornerRef.current === null) return;
+    if (!dragCornerRef.current) return;
     e.preventDefault();
-    updateCornerFromEvent(e, dragCornerRef.current);
+    updateDragFromEvent(e);
   };
 
   const endCornerDrag = () => {
@@ -489,6 +527,21 @@ export function PageStudioModal({
                     <span>{cornerNames[ci]}</span>
                   </button>
                 ))}
+
+                {[[0, 1, 'Top'], [1, 2, 'Right'], [2, 3, 'Bottom'], [3, 0, 'Left']].map(([a, b, lbl], ei) => {
+                  const mx = ((corners[a].x + corners[b].x) / 2) * 100;
+                  const my = ((corners[a].y + corners[b].y) / 2) * 100;
+                  return (
+                    <button
+                      key={`edge-${ei}`}
+                      type="button"
+                      className="studio-edge-handle"
+                      style={{ left: `${mx}%`, top: `${my}%` }}
+                      onPointerDown={(e) => startEdgeDrag(e, ei)}
+                      aria-label={`${lbl} edge`}
+                    />
+                  );
+                })}
               </>
             )}
 
@@ -551,7 +604,7 @@ export function PageStudioModal({
               {cropSub === 'perspective' ? (
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                    Drag any corner (TL/TR/BR/BL) to flatten tilted docs.
+                    Drag any of the 8 handles (4 corners to tilt, 4 edges to slide).
                   </span>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
@@ -664,22 +717,71 @@ export function PageStudioModal({
 
           {toolTab === 'arrange' && (
             <div className="studio-ctrl-body">
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-                <button className="btn-secondary" style={{ minHeight: 36, fontSize: '0.8rem' }} disabled={index === 0} onClick={() => movePage(index, index - 1)}>
-                  <ArrowLeft size={14} /> Move Earlier
-                </button>
-                <button className="btn-secondary" style={{ minHeight: 36, fontSize: '0.8rem' }} disabled={index >= items.length - 1} onClick={() => movePage(index, index + 1)}>
-                  Move Later <ArrowRight size={14} />
-                </button>
-                <button className="btn-secondary" style={{ minHeight: 36, fontSize: '0.8rem' }} onClick={duplicateCurrent}>
-                  <Copy size={14} /> Duplicate
-                </button>
-                <button className="btn-secondary" style={{ minHeight: 36, fontSize: '0.8rem' }} onClick={insertBlankAfter}>
-                  <FilePlus2 size={14} /> Add Blank
-                </button>
-                <button className="btn-danger" style={{ minHeight: 36, fontSize: '0.8rem' }} onClick={deleteCurrent}>
-                  <Trash2 size={14} /> Delete Page
-                </button>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'space-between', marginBottom: 8 }}>
+                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', alignSelf: 'center' }}>
+                  Move pages Up / Down ({items.length})
+                </span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button className="btn-ghost" style={{ minHeight: 30, padding: '3px 9px', fontSize: '0.74rem' }} onClick={duplicateCurrent}>
+                    <Copy size={12} /> Copy
+                  </button>
+                  <button className="btn-ghost" style={{ minHeight: 30, padding: '3px 9px', fontSize: '0.74rem' }} onClick={insertBlankAfter}>
+                    <FilePlus2 size={12} /> Blank
+                  </button>
+                  <button className="btn-danger" style={{ minHeight: 30, padding: '3px 9px', fontSize: '0.74rem' }} onClick={deleteCurrent}>
+                    <Trash2 size={12} /> Del
+                  </button>
+                </div>
+              </div>
+
+              <div className="arrange-updown-list">
+                {items.map((it, idx) => (
+                  <div
+                    key={it.uid}
+                    className={`arrange-updown-row${idx === safeIndex ? ' active' : ''}`}
+                    onClick={() => setIndex(idx)}
+                  >
+                    <span className="arrange-num">{idx + 1}</span>
+                    <div className="arrange-thumb">
+                      {it.thumbUrl ? (
+                        <img
+                          src={it.thumbUrl}
+                          alt={`Page ${idx + 1}`}
+                          style={{ transform: `rotate(${(it.edit?.rotation || 0) + (it.edit?.tilt || 0)}deg)` }}
+                        />
+                      ) : (
+                        <span>B</span>
+                      )}
+                    </div>
+                    <div className="arrange-meta">
+                      <strong className="ellipsis">{it.sourceName}</strong>
+                      <span>
+                        {it.type === 'pdf' ? `Page ${it.pageNumber}` : it.type === 'blank' ? 'Blank page' : 'Image'}
+                        {it.edit?.mode && it.edit.mode !== 'original' ? ` · ${it.edit.mode}` : ''}
+                      </span>
+                    </div>
+                    <div className="arrange-btns" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        className="arrange-arrow-btn"
+                        disabled={idx === 0}
+                        onClick={() => movePage(idx, idx - 1)}
+                        aria-label={`Move page ${idx + 1} up`}
+                        title="Move Up"
+                      >
+                        <ArrowUp size={16} />
+                      </button>
+                      <button
+                        className="arrange-arrow-btn"
+                        disabled={idx >= items.length - 1}
+                        onClick={() => movePage(idx, idx + 1)}
+                        aria-label={`Move page ${idx + 1} down`}
+                        title="Move Down"
+                      >
+                        <ArrowDown size={16} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}

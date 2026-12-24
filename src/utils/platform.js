@@ -241,9 +241,9 @@ export function clearHistory() {
 export function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw ? JSON.parse(raw) : { theme: 'dark', aiProvider: 'offline', aiApiKey: '' };
+    return raw ? JSON.parse(raw) : { theme: 'light', aiProvider: 'offline', aiApiKey: '' };
   } catch {
-    return { theme: 'dark', aiProvider: 'offline', aiApiKey: '' };
+    return { theme: 'light', aiProvider: 'offline', aiApiKey: '' };
   }
 }
 

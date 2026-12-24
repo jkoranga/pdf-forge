@@ -82,13 +82,18 @@ function passwordStrength(pw) {
 export function ToolWorkspace({
   tool,
   initialFile,
+  initialFiles,
+  autoOpenStudio = false,
   settings,
   onBack,
   onChainTool,
   onRecordHistory,
   onToast,
 }) {
-  const [files, setFiles] = useState(() => (initialFile ? [initialFile] : []));
+  const [files, setFiles] = useState(() => {
+    if (initialFiles?.length) return initialFiles;
+    return initialFile ? [initialFile] : [];
+  });
   const [dragging, setDragging] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -112,7 +117,17 @@ export function ToolWorkspace({
   const [compressGrayscale, setCompressGrayscale] = useState(false);
   const [bwMode, setBwMode] = useState('grayscale');
 
-  const [imgItems, setImgItems] = useState([]);
+  const [imgItems, setImgItems] = useState(() => {
+    if (tool.id !== 'jpg-to-pdf' && tool.id !== 'scan-to-pdf') return [];
+    const src = initialFiles?.length ? initialFiles : initialFile ? [initialFile] : [];
+    return src.map((f, i) => ({
+      id: `init-${Date.now()}-${i}`,
+      file: f,
+      url: URL.createObjectURL(f),
+      rotation: 0,
+      filter: tool.id === 'scan-to-pdf' ? 'enhance' : 'original',
+    }));
+  });
   const [imgPageSize, setImgPageSize] = useState('a4');
   const [imgOrientation, setImgOrientation] = useState('auto');
   const [imgMargin, setImgMargin] = useState(16);
@@ -341,6 +356,16 @@ export function ToolWorkspace({
       setProcessing(false);
     }
   };
+
+  const autoOpenedRef = useRef(false);
+  useEffect(() => {
+    if (autoOpenStudio && !autoOpenedRef.current && files.length > 0) {
+      autoOpenedRef.current = true;
+      const t = setTimeout(() => { openStudio(0); }, 0);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [autoOpenStudio, files.length]);
 
   const runStudioExport = async (itemsOverride) => {
     const list = itemsOverride || studioItems;

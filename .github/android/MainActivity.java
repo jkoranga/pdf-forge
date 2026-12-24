@@ -1,7 +1,10 @@
 package com.jkoranga.pdfforge;
 
+import android.Manifest;
 import android.app.*;
 import android.content.*;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -20,17 +23,21 @@ public final class MainActivity extends Activity {
     private static final String HOST = "pdf-forge-lac.vercel.app";
     private static final int REQ_FILE_PICK = 7;
     private static final int REQ_CAMERA_CAPTURE = 8;
+    private static final int REQ_CAMERA_PERM_WEB = 9;
+    private static final int REQ_CAMERA_PERM_INTENT = 10;
 
     private WebView web;
     private ValueCallback<Uri[]> chooser;
     private Uri pendingCameraUri;
+    private File pendingCameraFile;
+    private PermissionRequest pendingWebPerm;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        applySystemBars(true);
+        applySystemBars(false);
 
         web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#0b0d14"));
+        web.setBackgroundColor(Color.parseColor("#f4f6fb"));
         setContentView(web);
 
         web.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -63,6 +70,29 @@ public final class MainActivity extends Activity {
         web.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
 
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    boolean needsVideo = false;
+                    for (String res : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                            needsVideo = true;
+                            break;
+                        }
+                    }
+                    if (!needsVideo) {
+                        request.deny();
+                        return;
+                    }
+                    if (hasCameraPermission()) {
+                        request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                    } else {
+                        if (pendingWebPerm != null) pendingWebPerm.deny();
+                        pendingWebPerm = request;
+                        requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA_PERM_WEB);
+                    }
+                });
+            }
+
             @Override public boolean onShowFileChooser(
                 WebView view,
                 ValueCallback<Uri[]> callback,
@@ -73,24 +103,22 @@ public final class MainActivity extends Activity {
 
                 boolean wantCapture = params.isCaptureEnabled();
                 String[] accepts = params.getAcceptTypes();
-                boolean imagesOnly = accepts != null && accepts.length > 0
-                    && accepts[0] != null && accepts[0].startsWith("image/");
+                boolean imagesOnly = false;
+                if (accepts != null) {
+                    for (String a : accepts) {
+                        if (a != null && (a.startsWith("image/") || a.matches("(?i)\\.(jpg|jpeg|png|webp|bmp)"))) {
+                            imagesOnly = true;
+                            break;
+                        }
+                    }
+                }
 
                 if (wantCapture && imagesOnly) {
-                    try {
-                        String camName = "scan_" + System.currentTimeMillis() + ".jpg";
-                        File dir = new File(getCacheDir(), "shared");
-                        if (!dir.exists()) dir.mkdirs();
-                        File f = new File(dir, camName);
-                        f.createNewFile();
-                        pendingCameraUri = ShareProvider.uriFor(camName);
-                        Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-                        cam.putExtra(MediaStore.EXTRA_OUTPUT, pendingCameraUri);
-                        cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        startActivityForResult(cam, REQ_CAMERA_CAPTURE);
+                    if (hasCameraPermission()) {
+                        if (launchCameraCapture()) return true;
+                    } else {
+                        requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA_PERM_INTENT);
                         return true;
-                    } catch (Exception ignored) {
-                        // Fall through to standard file picker
                     }
                 }
 
@@ -345,16 +373,85 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean hasCameraPermission() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean launchCameraCapture() {
+        try {
+            String camName = "scan_" + System.currentTimeMillis() + ".jpg";
+            File dir = new File(getCacheDir(), "shared");
+            if (!dir.exists()) dir.mkdirs();
+            File f = new File(dir, camName);
+            f.createNewFile();
+            pendingCameraFile = f;
+            pendingCameraUri = ShareProvider.uriFor(camName);
+
+            Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            cam.putExtra(MediaStore.EXTRA_OUTPUT, pendingCameraUri);
+            cam.setClipData(ClipData.newRawUri("scan", pendingCameraUri));
+            cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            List<ResolveInfo> matches = getPackageManager().queryIntentActivities(cam, PackageManager.MATCH_DEFAULT_ONLY);
+            for (ResolveInfo ri : matches) {
+                grantUriPermission(
+                    ri.activityInfo.packageName,
+                    pendingCameraUri,
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION
+                );
+            }
+            if (cam.resolveActivity(getPackageManager()) == null && matches.isEmpty()) {
+                Toast.makeText(this, "No camera app found — opening gallery instead", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+            startActivityForResult(cam, REQ_CAMERA_CAPTURE);
+            return true;
+        } catch (Exception e) {
+            Toast.makeText(this, "Camera launch failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            pendingCameraUri = null;
+            pendingCameraFile = null;
+            return false;
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+
+        if (requestCode == REQ_CAMERA_PERM_WEB) {
+            if (pendingWebPerm != null) {
+                if (granted) pendingWebPerm.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                else pendingWebPerm.deny();
+                pendingWebPerm = null;
+            }
+            if (!granted) {
+                Toast.makeText(this, "Camera permission is needed for live scanning", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_CAMERA_PERM_INTENT) {
+            if (chooser == null) return;
+            if (granted && launchCameraCapture()) return;
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*");
+            try { startActivityForResult(pick, REQ_FILE_PICK); }
+            catch (ActivityNotFoundException e) { chooser.onReceiveValue(null); chooser = null; }
+        }
+    }
+
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
         if (chooser == null) return;
 
         Uri[] files = null;
         if (code == REQ_CAMERA_CAPTURE) {
-            if (result == RESULT_OK && pendingCameraUri != null) {
+            if (result == RESULT_OK && pendingCameraUri != null && pendingCameraFile != null && pendingCameraFile.length() > 0) {
                 files = new Uri[]{pendingCameraUri};
+            } else if (pendingCameraFile != null && pendingCameraFile.exists()) {
+                pendingCameraFile.delete();
             }
             pendingCameraUri = null;
+            pendingCameraFile = null;
         } else if (code == REQ_FILE_PICK) {
             if (result == RESULT_OK && data != null) {
                 ClipData clip = data.getClipData();
