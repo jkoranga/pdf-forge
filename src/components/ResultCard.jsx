@@ -1,4 +1,4 @@
-import { CheckCircle2, Copy, Download, RotateCcw, Share2, ArrowRight } from 'lucide-react';
+import { CheckCircle2, Copy, Download, ExternalLink, Eye, RotateCcw, Share2, ArrowRight } from 'lucide-react';
 import { QUICK_CHAIN_TOOLS, getToolById } from '../tools.js';
 import { fmtSize, isAndroidApp } from '../utils/platform.js';
 import { ToolIcon } from './ToolIcon.jsx';
@@ -7,6 +7,8 @@ export function ResultCard({
   result,
   onDownload,
   onShare,
+  onPreview,
+  onOpenExternal,
   onCopyText,
   onReset,
   onChainTool,
@@ -28,13 +30,20 @@ export function ResultCard({
         {result.summary || 'Your file has been processed locally on your device.'}
       </p>
 
-      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, background: 'var(--bg-input)', border: '1px solid var(--border)', padding: '8px 14px', borderRadius: 10, marginBottom: 16, fontSize: '0.84rem', maxWidth: '100%' }}>
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>
-          {result.filename}
-        </span>
-        <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
-          {fmtSize(result.blob.size)}
-        </span>
+      <div>
+        <button
+          type="button"
+          className="filename-open-btn"
+          onClick={onPreview || onOpenExternal}
+          title="Tap to preview or open file"
+        >
+          <Eye size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+          <span className="fn-text">{result.filename}</span>
+          <span className="fn-size">{fmtSize(result.blob.size)}</span>
+        </button>
+        <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginTop: -10, marginBottom: 14 }}>
+          Tap file name to preview &amp; open
+        </div>
       </div>
 
       {savedPct > 0 && (
@@ -49,6 +58,14 @@ export function ResultCard({
         <button className="btn-primary btn-lg" onClick={onDownload}>
           <Download size={18} />
           {isAndroidApp() ? 'Save to Downloads' : 'Download'}
+        </button>
+        <button className="btn-secondary btn-lg" onClick={onPreview}>
+          <Eye size={18} />
+          Preview
+        </button>
+        <button className="btn-secondary btn-lg" onClick={onOpenExternal}>
+          <ExternalLink size={18} />
+          Open
         </button>
         <button className="btn-secondary btn-lg" onClick={onShare}>
           <Share2 size={18} />

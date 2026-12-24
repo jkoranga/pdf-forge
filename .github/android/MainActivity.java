@@ -191,9 +191,15 @@ public final class MainActivity extends Activity {
             case "jpeg": mime = "image/jpeg"; break;
             case "webp": mime = "image/webp"; break;
         }
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Cache-Control", "no-cache");
         return new WebResourceResponse(
             mime == null ? "application/octet-stream" : mime,
             "utf-8",
+            200,
+            "OK",
+            headers,
             getAssets().open("www/" + path)
         );
     }
@@ -280,6 +286,36 @@ public final class MainActivity extends Activity {
                     send.putExtra(Intent.EXTRA_STREAM, contentUri);
                     send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     startActivity(Intent.createChooser(send, "Share " + safeName));
+                });
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean openFile(String base64Data, String filename, String mimeType) {
+            try {
+                byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                String safeName = sanitizeName(filename);
+                String safeMime = (mimeType == null || mimeType.isEmpty()) ? "application/octet-stream" : mimeType;
+
+                File dir = new File(getCacheDir(), "shared");
+                if (!dir.exists()) dir.mkdirs();
+                File out = new File(dir, safeName);
+                try (FileOutputStream fos = new FileOutputStream(out)) {
+                    fos.write(bytes);
+                }
+                Uri contentUri = ShareProvider.uriFor(safeName);
+                runOnUiThread(() -> {
+                    Intent view = new Intent(Intent.ACTION_VIEW);
+                    view.setDataAndType(contentUri, safeMime);
+                    view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        startActivity(Intent.createChooser(view, "Open " + safeName));
+                    } catch (ActivityNotFoundException e) {
+                        Toast.makeText(MainActivity.this, "No app installed to open this file type", Toast.LENGTH_SHORT).show();
+                    }
                 });
                 return true;
             } catch (Exception e) {

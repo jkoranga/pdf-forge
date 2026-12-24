@@ -5,9 +5,11 @@ import {
   ArrowLeft,
   ArrowUp,
   Camera,
+  Eye,
   FileText,
   Plus,
   RotateCw,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -16,6 +18,12 @@ import { PageGridEditor } from './PageGridEditor.jsx';
 import { SignWorkspace } from './SignWorkspace.jsx';
 import { CanvasAnnotateWorkspace } from './CanvasAnnotateWorkspace.jsx';
 import { ResultCard } from './ResultCard.jsx';
+import { FilePreviewModal } from './FilePreviewModal.jsx';
+import { PageStudioModal } from './PageStudioModal.jsx';
+import {
+  expandFilesToStudioItems,
+  exportStudioItemsToPdf,
+} from '../engines/studioOps.js';
 import {
   applyAnnotationsPdf,
   applyPagePlan,
@@ -53,6 +61,7 @@ import { inspectPdfFile, renderThumbnails } from '../engines/pdfjs.js';
 import {
   fmtSize,
   haptic,
+  openOutputFileExternally,
   saveOutputFile,
   shareOutputFile,
 } from '../utils/platform.js';
@@ -179,6 +188,12 @@ export function ToolWorkspace({
   const [trTarget, setTrTarget] = useState('hi');
   const [trFormat, setTrFormat] = useState('pdf');
 
+  const [previewTarget, setPreviewTarget] = useState(null); // { blob, filename, mimeType }
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioItems, setStudioItems] = useState([]);
+  const [studioInitIdx, setStudioInitIdx] = useState(0);
+  const [studioDirty, setStudioDirty] = useState(false);
+
   const inputRef = useRef(null);
   const cameraRef = useRef(null);
 
@@ -229,6 +244,8 @@ export function ToolWorkspace({
       if (!arr.length) return;
       setError('');
       setResult(null);
+      setStudioDirty(false);
+      setStudioItems([]);
 
       if (tool.id === 'jpg-to-pdf' || tool.id === 'scan-to-pdf') {
         const added = arr.map((f) => ({
@@ -251,6 +268,8 @@ export function ToolWorkspace({
   );
 
   const removeFile = (idx) => {
+    setStudioDirty(false);
+    setStudioItems([]);
     setFiles((prev) => prev.filter((_, i) => i !== idx));
     if (tool.id === 'jpg-to-pdf' || tool.id === 'scan-to-pdf') {
       setImgItems((prev) => {
@@ -264,6 +283,8 @@ export function ToolWorkspace({
   const moveFile = (idx, dir) => {
     const next = idx + dir;
     if (next < 0 || next >= files.length) return;
+    setStudioDirty(false);
+    setStudioItems([]);
     setFiles((prev) => {
       const c = [...prev];
       [c[idx], c[next]] = [c[next], c[idx]];
@@ -279,6 +300,8 @@ export function ToolWorkspace({
   };
 
   const rotateImg = (idx) => {
+    setStudioDirty(false);
+    setStudioItems([]);
     setImgItems((prev) =>
       prev.map((it, i) => (i === idx ? { ...it, rotation: (it.rotation + 90) % 360 } : it))
     );
@@ -286,7 +309,69 @@ export function ToolWorkspace({
 
   const applyFilterToAllScans = (nextFilter) => {
     setScanFilter(nextFilter);
+    setStudioDirty(false);
+    setStudioItems([]);
     setImgItems((prev) => prev.map((it) => ({ ...it, filter: nextFilter })));
+  };
+
+  const openStudio = async (startIdx = 0) => {
+    if (!files.length) return;
+    if (studioDirty && studioItems.length > 0) {
+      setStudioInitIdx(Math.max(0, Math.min(studioItems.length - 1, startIdx)));
+      setStudioOpen(true);
+      return;
+    }
+    setError('');
+    setProcessing(true);
+    setProgress(8);
+    setStatusLabel('Preparing One-by-One Studio…');
+    try {
+      const defMode = tool.id === 'scan-to-pdf' ? (scanFilter === 'enhance' ? 'magic' : scanFilter) : 'original';
+      const expanded = await expandFilesToStudioItems(files, {
+        defaultMode: defMode,
+        onProgress: (p) => setProgress(p),
+      });
+      setStudioItems(expanded);
+      setStudioInitIdx(Math.max(0, Math.min(expanded.length - 1, startIdx)));
+      setStudioDirty(true);
+      setStudioOpen(true);
+    } catch (err) {
+      setError(err?.message || 'Could not open One-by-One Studio.');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const runStudioExport = async (itemsOverride) => {
+    const list = itemsOverride || studioItems;
+    if (!list.length) return;
+    setStudioOpen(false);
+    setError('');
+    setProcessing(true);
+    setProgress(4);
+    setStatusLabel('Exporting edited pages…');
+    try {
+      const outName =
+        tool.id === 'merge'
+          ? mergeName
+          : tool.id === 'jpg-to-pdf' || tool.id === 'scan-to-pdf'
+          ? imgOutputName
+          : `${(files[0]?.name || 'document').replace(/\.[^.]+$/, '')}_studio`;
+      const res = await exportStudioItemsToPdf(list, {
+        outputName: outName,
+        pageSize: tool.id === 'merge' ? 'auto' : imgPageSize === 'fit' ? 'auto' : imgPageSize,
+        margin: tool.id === 'merge' ? 0 : imgMargin,
+        onProgress: (p) => setProgress(p),
+      });
+      setResult(res);
+      onRecordHistory?.(tool, res);
+      haptic(20);
+      onToast?.('Saved studio edits — tap file name to open!');
+    } catch (err) {
+      setError(err?.message || 'Failed to export studio pages.');
+    } finally {
+      setProcessing(false);
+    }
   };
 
   const runTool = async () => {
@@ -305,10 +390,24 @@ export function ToolWorkspace({
       const f = files[0];
 
       switch (tool.id) {
-        case 'merge':
-          if (files.length < 2) throw new Error('Add at least 2 PDF files to merge.');
-          res = await mergePdfs(files, { outputName: mergeName, addBlankBetween: mergeBlankBetween, ...hooks });
+        case 'merge': {
+          if (files.length < 2 && !studioDirty) throw new Error('Add at least 2 files to merge (PDFs or images).');
+          const hasImg = files.some((item) => !/\.pdf$/i.test(item.name) && item.type !== 'application/pdf');
+          if (studioDirty && studioItems.length > 0) {
+            res = await exportStudioItemsToPdf(studioItems, { outputName: mergeName, pageSize: 'auto', margin: 0, ...hooks });
+          } else if (hasImg) {
+            const expanded = await expandFilesToStudioItems(files, { onProgress: (p) => setProgress(Math.round(p * 0.45)) });
+            res = await exportStudioItemsToPdf(expanded, {
+              outputName: mergeName,
+              pageSize: 'auto',
+              margin: 0,
+              onProgress: (p) => setProgress(45 + Math.round(p * 0.55)),
+            });
+          } else {
+            res = await mergePdfs(files, { outputName: mergeName, addBlankBetween: mergeBlankBetween, ...hooks });
+          }
           break;
+        }
         case 'split':
           res = await splitPdf(f, { mode: splitMode, range: splitRange, everyN: splitEveryN, ...hooks });
           break;
@@ -483,6 +582,12 @@ export function ToolWorkspace({
     }
   };
 
+  const handleOpenExternal = async () => {
+    if (!result) return;
+    const r = await openOutputFileExternally(result.blob, result.filename, result.mimeType);
+    if (!r.opened) onToast?.('Use Preview or Download to open this file.');
+  };
+
   const resetAll = () => {
     setFiles([]);
     setResult(null);
@@ -495,12 +600,18 @@ export function ToolWorkspace({
     setPageInfo({});
     setFirstThumb(null);
     setExcelSheets([]);
+    setStudioItems([]);
+    setStudioDirty(false);
+    setStudioOpen(false);
+    setPreviewTarget(null);
   };
 
   const canRun =
     tool.id === 'html-to-pdf'
       ? files.length > 0 || rawHtml.trim().length > 0
-      : tool.id === 'merge' || tool.id === 'compare'
+      : tool.id === 'merge'
+      ? files.length >= 2 || (studioDirty && studioItems.length > 0)
+      : tool.id === 'compare'
       ? files.length >= 2
       : tool.id === 'sign'
       ? files.length > 0 && sigPlacements.length > 0
@@ -541,6 +652,8 @@ export function ToolWorkspace({
           result={result}
           onDownload={handleDownload}
           onShare={handleShare}
+          onPreview={() => setPreviewTarget({ blob: result.blob, filename: result.filename, mimeType: result.mimeType })}
+          onOpenExternal={handleOpenExternal}
           onCopyText={handleCopyText}
           onReset={resetAll}
           onChainTool={onChainTool}
@@ -646,14 +759,27 @@ export function ToolWorkspace({
                   <div className="tool-icon-box" style={{ width: 36, height: 36, background: 'var(--accent-soft)', color: 'var(--accent)' }}>
                     <FileText size={18} />
                   </div>
-                  <div className="file-item-meta">
+                  <div
+                    className="file-item-meta tappable"
+                    onClick={() => setPreviewTarget({ blob: f, filename: f.name, mimeType: f.type })}
+                    title="Tap to preview / open"
+                  >
                     <div className="file-item-name">{f.name}</div>
                     <div className="file-item-sub">
                       {fmtSize(f.size)}
                       {pageInfo[idx]?.numPages ? ` · ${pageInfo[idx].numPages} page${pageInfo[idx].numPages === 1 ? '' : 's'}` : ''}
                       {pageInfo[idx]?.needsPassword ? ' · Password protected' : ''}
+                      {' · Tap to preview'}
                     </div>
                   </div>
+                  <button
+                    className="mini-btn"
+                    onClick={() => setPreviewTarget({ blob: f, filename: f.name, mimeType: f.type })}
+                    title="Preview / Open"
+                    aria-label={`Preview ${f.name}`}
+                  >
+                    <Eye size={14} />
+                  </button>
                   {tool.multiple && (
                     <>
                       <button className="mini-btn" disabled={idx === 0} onClick={() => moveFile(idx, -1)} title="Move up"><ArrowUp size={14} /></button>
@@ -666,12 +792,34 @@ export function ToolWorkspace({
             </div>
           )}
 
+          {/* One-by-One Studio launcher for PDF page tools */}
+          {files.length > 0 && ['merge', 'reorder', 'rotate', 'crop', 'remove-pages', 'extract'].includes(tool.id) && (
+            <button type="button" className="studio-banner-btn" onClick={() => openStudio(0)}>
+              <div>
+                <strong>
+                  {studioDirty && studioItems.length
+                    ? `Resume One-by-One Studio (${studioItems.length} pages edited)`
+                    : 'Open One-by-One Studio'}
+                </strong>
+                <span>Swipe left/right · 4-corner tilt/deskew · Crop · Rotate · Modes · Compare view</span>
+              </div>
+              <SlidersHorizontal size={20} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+            </button>
+          )}
+
           {/* Image / Scan Visual Grid */}
           {(tool.id === 'jpg-to-pdf' || tool.id === 'scan-to-pdf') && imgItems.length > 0 && (
             <div className="panel">
               <div className="panel-title">
-                <span>{imgItems.length} image{imgItems.length === 1 ? '' : 's'} queued</span>
+                <span>{imgItems.length} image{imgItems.length === 1 ? '' : 's'} queued · tap image to edit</span>
               </div>
+              <button type="button" className="studio-banner-btn" style={{ marginTop: 0, marginBottom: 14 }} onClick={() => openStudio(0)}>
+                <div>
+                  <strong>Open One-by-One Studio</strong>
+                  <span>Swipe · 4-corner perspective tilt · Crop · Rotate · Document modes</span>
+                </div>
+                <SlidersHorizontal size={20} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              </button>
               {tool.id === 'scan-to-pdf' && (
                 <div className="segmented" style={{ marginBottom: 14 }}>
                   {[['original', 'Original'], ['enhance', 'Magic Color'], ['grayscale', 'Grayscale'], ['bw', 'Crisp B&W']].map(([id, label]) => (
@@ -683,7 +831,7 @@ export function ToolWorkspace({
               )}
               <div className="page-grid">
                 {imgItems.map((it, idx) => (
-                  <div className="page-card" key={it.id}>
+                  <div className="page-card" key={it.id} onClick={() => openStudio(idx)}>
                     <span className="page-badge">#{idx + 1}</span>
                     <div className="page-thumb-wrap">
                       <img
@@ -702,8 +850,9 @@ export function ToolWorkspace({
                         }}
                       />
                     </div>
-                    <div className="page-card-actions">
+                    <div className="page-card-actions" onClick={(e) => e.stopPropagation()}>
                       <button className="mini-btn" disabled={idx === 0} onClick={() => moveFile(idx, -1)}><ArrowUp size={12} style={{ transform: 'rotate(-90deg)' }} /></button>
+                      <button className="mini-btn" onClick={() => openStudio(idx)} title="Preview & Edit"><Eye size={13} /></button>
                       <button className="mini-btn" onClick={() => rotateImg(idx)}><RotateCw size={13} /></button>
                       <button className="mini-btn danger" onClick={() => removeFile(idx)}><Trash2 size={13} /></button>
                       <button className="mini-btn" disabled={idx === imgItems.length - 1} onClick={() => moveFile(idx, 1)}><ArrowDown size={12} style={{ transform: 'rotate(-90deg)' }} /></button>
@@ -1262,6 +1411,31 @@ export function ToolWorkspace({
             </div>
           )}
         </>
+      )}
+
+      {/* ── FILE PREVIEW MODAL (tap filename / preview during edit or after processing) ── */}
+      {previewTarget && (
+        <FilePreviewModal
+          blob={previewTarget.blob}
+          filename={previewTarget.filename}
+          mimeType={previewTarget.mimeType}
+          onClose={() => setPreviewTarget(null)}
+          onToast={onToast}
+        />
+      )}
+
+      {/* ── ONE-BY-ONE SWIPE STUDIO (crop, 4-corner tilt, rotate, modes, views, merge) ── */}
+      {studioOpen && studioItems.length > 0 && (
+        <PageStudioModal
+          items={studioItems}
+          setItems={setStudioItems}
+          initialIndex={studioInitIdx}
+          title={tool.id === 'merge' ? 'Merge Studio · One-by-One' : `${tool.name} Studio`}
+          saveLabel={tool.id === 'merge' ? 'Merge PDF' : 'Save PDF'}
+          onClose={() => setStudioOpen(false)}
+          onSaveAndMerge={() => runStudioExport(studioItems)}
+          onToast={onToast}
+        />
       )}
     </div>
   );

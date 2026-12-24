@@ -33,7 +33,7 @@ if find "$tmp/assets" \( -type l -o -name '.env*' -o -name '*.pem' -o -name '*.k
   exit 1
 fi
 
-code=${GITHUB_RUN_NUMBER:-2}
+code=${GITHUB_RUN_NUMBER:-3}
 cat >"$tmp/AndroidManifest.xml" <<XML
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.jkoranga.pdfforge" android:versionCode="$code" android:versionName="2.$code">
   <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/>

@@ -95,6 +95,32 @@ export async function shareOutputFile(blob, filename, mimeType) {
   return { shared: false, fallbackDownload: true };
 }
 
+export async function openOutputFileExternally(blob, filename, mimeType) {
+  const finalMime = mimeType || blob.type || 'application/octet-stream';
+  const finalName = safeFileName(filename);
+
+  if (isAndroidApp() && typeof window.AndroidBridge.openFile === 'function') {
+    try {
+      const b64 = await blobToBase64(blob);
+      const ok = window.AndroidBridge.openFile(b64, finalName, finalMime);
+      if (ok) return { opened: true, method: 'android' };
+    } catch (err) {
+      console.warn('Android openFile failed:', err);
+    }
+  }
+
+  // Browser fallback: open blob URL in a new tab (works for PDF, images, text)
+  try {
+    const url = URL.createObjectURL(blob);
+    const win = window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    if (win) return { opened: true, method: 'browser' };
+  } catch {
+    // ignore
+  }
+  return { opened: false };
+}
+
 export function canShareFiles() {
   if (isAndroidApp() && typeof window.AndroidBridge.shareFile === 'function') return true;
   return typeof navigator !== 'undefined' && typeof navigator.canShare === 'function';

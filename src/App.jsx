@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Eye,
   FileStack,
   Home,
   LayoutGrid,
@@ -21,6 +22,7 @@ import {
 import { CATEGORIES, TOOLS, getToolById } from './tools.js';
 import { ToolIcon } from './components/ToolIcon.jsx';
 import { ToolWorkspace } from './components/ToolWorkspace.jsx';
+import { FilePreviewModal } from './components/FilePreviewModal.jsx';
 import {
   addHistoryEntry,
   cacheSessionBlob,
@@ -45,6 +47,7 @@ export default function App() {
   const [history, setHistory] = useState(() => loadHistory());
   const [settings, setSettings] = useState(() => loadSettings());
   const [toast, setToast] = useState(null);
+  const [previewFile, setPreviewFile] = useState(null);
 
   const searchRef = useRef(null);
   const toastTimer = useRef(null);
@@ -369,24 +372,46 @@ export default function App() {
                   const cached = getSessionBlob(h.id);
                   return (
                     <div className="file-item" key={h.id}>
-                      <div className="file-item-meta">
-                        <div className="file-item-name">{h.filename}</div>
+                      <div
+                        className={`file-item-meta${cached ? ' tappable' : ''}`}
+                        onClick={() => {
+                          if (cached) {
+                            setPreviewFile({ blob: cached.blob, filename: cached.filename, mimeType: cached.mimeType });
+                          } else {
+                            showToast('File cached only during this session.');
+                          }
+                        }}
+                        title={cached ? 'Tap to open & preview' : 'Metadata only'}
+                      >
+                        <div className="file-item-name" style={cached ? { textDecoration: 'underline', textUnderlineOffset: 2, textDecorationColor: 'var(--accent)' } : undefined}>
+                          {h.filename}
+                        </div>
                         <div className="file-item-sub">
-                          {h.toolName} · {fmtSize(h.size)} · {timeAgo(h.ts)}
+                          {h.toolName} · {fmtSize(h.size)} · {timeAgo(h.ts)}{cached ? ' · Tap to open' : ''}
                         </div>
                       </div>
                       {cached && (
-                        <button
-                          className="mini-btn"
-                          title="Download again"
-                          aria-label={`Download ${h.filename}`}
-                          onClick={async () => {
-                            await saveOutputFile(cached.blob, cached.filename, cached.mimeType);
-                            showToast(`Saved ${cached.filename}`);
-                          }}
-                        >
-                          <Download size={14} />
-                        </button>
+                        <>
+                          <button
+                            className="mini-btn"
+                            title="Preview / Open"
+                            aria-label={`Preview ${h.filename}`}
+                            onClick={() => setPreviewFile({ blob: cached.blob, filename: cached.filename, mimeType: cached.mimeType })}
+                          >
+                            <Eye size={14} />
+                          </button>
+                          <button
+                            className="mini-btn"
+                            title="Download again"
+                            aria-label={`Download ${h.filename}`}
+                            onClick={async () => {
+                              await saveOutputFile(cached.blob, cached.filename, cached.mimeType);
+                              showToast(`Saved ${cached.filename}`);
+                            }}
+                          >
+                            <Download size={14} />
+                          </button>
+                        </>
                       )}
                       <button
                         className="mini-btn"
@@ -509,6 +534,17 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ── FILE PREVIEW MODAL (FROM RECENT FILES) ── */}
+      {previewFile && (
+        <FilePreviewModal
+          blob={previewFile.blob}
+          filename={previewFile.filename}
+          mimeType={previewFile.mimeType}
+          onClose={() => setPreviewFile(null)}
+          onToast={showToast}
+        />
       )}
 
       {/* ── TOAST ── */}
